@@ -25,30 +25,71 @@ pub struct Bridge {
     pub base_url: String,
     pub token: String,
     task: tokio::task::JoinHandle<()>,
-    state: Arc<BridgeState>,
+    single: Option<Arc<BridgeState>>,
 }
 
-#[derive(Clone)]
-struct BridgeState {
+pub(crate) struct BridgeState {
     backend: Backend,
     search: SearchProvider,
     model: Option<String>,
-    token: String,
     client: reqwest::Client,
     catalog: tokio::sync::OnceCell<Vec<Value>>,
+    pub(crate) probe_requested: tokio::sync::Notify,
+}
+
+impl BridgeState {
+    pub fn new(
+        backend: Backend,
+        model: Option<String>,
+        search: SearchProvider,
+    ) -> Result<Arc<Self>> {
+        search.validate()?;
+        Ok(Arc::new(Self {
+            catalog: tokio::sync::OnceCell::new(),
+            probe_requested: tokio::sync::Notify::new(),
+            backend,
+            search,
+            model,
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(15))
+                .build()?,
+        }))
+    }
+    pub async fn discover(&self, timeout: Duration) -> Result<Vec<Value>> {
+        fetch_catalog(self, timeout).await
+    }
+}
+
+#[derive(Clone)]
+enum Routes {
+    Single(Arc<BridgeState>),
+    All(crate::multi::Directory),
+}
+#[derive(Clone)]
+struct Api {
+    routes: Routes,
+    token: String,
 }
 
 impl Bridge {
     pub async fn health_check(&self) -> Result<()> {
-        fetch_catalog(&self.state).await.map(|_| ())
+        self.single
+            .as_ref()
+            .context("single backend required")?
+            .discover(Duration::from_secs(15))
+            .await
+            .map(|_| ())
     }
 
     pub async fn model_ids(&self) -> Result<Vec<String>> {
-        Ok(catalog(&self.state)
-            .await?
-            .iter()
-            .map(|entry| entry["id"].as_str().unwrap().to_owned())
-            .collect())
+        Ok(
+            catalog(self.single.as_ref().context("single backend required")?)
+                .await?
+                .iter()
+                .map(|entry| entry["id"].as_str().unwrap().to_owned())
+                .collect(),
+        )
     }
 
     #[cfg(test)]
@@ -61,21 +102,25 @@ impl Bridge {
         model: Option<String>,
         search: SearchProvider,
     ) -> Result<Self> {
-        search.validate()?;
+        Self::listen(Routes::Single(BridgeState::new(backend, model, search)?)).await
+    }
+
+    pub async fn start_all(directory: crate::multi::Directory) -> Result<Self> {
+        Self::listen(Routes::All(directory)).await
+    }
+
+    async fn listen(routes: Routes) -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base_url = format!("http://{}", listener.local_addr()?);
         let token = uuid::Uuid::new_v4().to_string();
-        let state = Arc::new(BridgeState {
-            catalog: tokio::sync::OnceCell::new(),
-            backend,
-            search,
-            model,
+        let single = match &routes {
+            Routes::Single(state) => Some(state.clone()),
+            Routes::All(_) => None,
+        };
+        let state = Api {
+            routes,
             token: token.clone(),
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(15))
-                .build()?,
-        });
+        };
         let app = Router::new()
             .route("/v1/chat/completions", post(handle))
             .route("/chat/completions", post(handle))
@@ -96,7 +141,7 @@ impl Bridge {
             base_url,
             token,
             task,
-            state,
+            single,
         })
     }
 }
@@ -125,7 +170,7 @@ async fn catalog(state: &BridgeState) -> Result<&Vec<Value>> {
                     json!({"id":model,"object":"model","created":0,"owned_by":"wmlm"}),
                 ]);
             }
-            fetch_catalog(state).await
+            fetch_catalog(state, Duration::from_secs(15)).await
         })
         .await
         .context(
@@ -134,7 +179,7 @@ async fn catalog(state: &BridgeState) -> Result<&Vec<Value>> {
 }
 
 // Always fetch upstream: health checks must bypass the session catalog cache.
-async fn fetch_catalog(state: &BridgeState) -> Result<Vec<Value>> {
+async fn fetch_catalog(state: &BridgeState, timeout: Duration) -> Result<Vec<Value>> {
     let mut url = endpoint(&state.backend.url, state.backend.protocol)?;
     let path = url.path().to_owned();
     let suffix = match state.backend.protocol {
@@ -147,7 +192,7 @@ async fn fetch_catalog(state: &BridgeState) -> Result<Vec<Value>> {
         path.strip_suffix(suffix)
             .context("invalid backend endpoint")?
     ));
-    let mut request = state.client.get(url).timeout(Duration::from_secs(15));
+    let mut request = state.client.get(url).timeout(timeout);
     if state.backend.protocol == Protocol::Anthropic {
         request = request.header("anthropic-version", "2023-06-01");
     }
@@ -188,19 +233,29 @@ async fn fetch_catalog(state: &BridgeState) -> Result<Vec<Value>> {
     Ok(models)
 }
 
-async fn models(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &state.token) {
+async fn models(State(api): State<Api>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &api.token) {
         return error(StatusCode::UNAUTHORIZED, "invalid local bridge credential");
     }
-    let models = match catalog(&state).await {
-        Ok(models) => models,
-        Err(err) => return error(StatusCode::BAD_GATEWAY, &format!("{err:#}")),
+    let models = match &api.routes {
+        Routes::All(directory) => directory.entries(),
+        Routes::Single(state) => match catalog(state).await {
+            Ok(models) => models.clone(),
+            Err(err) => return error(StatusCode::BAD_GATEWAY, &format!("{err:#}")),
+        },
     };
     // Codex uses its own model catalog envelope; retain the standard OpenAI
     // list alongside it for clients that consume /v1/models as an OpenAI API.
-    let codex_models: Vec<_> = models.iter().map(|entry| {
-        let model = &entry["id"];
-        json!({
+    let codex_models: Vec<_> = models
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .map(codex_model)
+        .collect();
+    Json(json!({"object":"list","data":models,"models":codex_models})).into_response()
+}
+
+pub fn codex_model(model: &str) -> Value {
+    json!({
         "slug": model,
         "display_name": model,
         "description": "Model configured through wmlm",
@@ -220,17 +275,16 @@ async fn models(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -> Re
         "effective_context_window_percent": 95,
         "input_modalities": ["text"],
         "experimental_supported_tools": []
-    })}).collect();
-    Json(json!({"object":"list","data":models,"models":codex_models})).into_response()
+    })
 }
 
 async fn handle(
-    State(state): State<Arc<BridgeState>>,
+    State(api): State<Api>,
     headers: HeaderMap,
     uri: Uri,
     Json(mut body): Json<Value>,
 ) -> Response {
-    if !authorized(&headers, &state.token) {
+    if !authorized(&headers, &api.token) {
         return error(StatusCode::UNAUTHORIZED, "invalid local bridge credential");
     }
     if !body.is_object() {
@@ -239,6 +293,20 @@ async fn handle(
             "request body must be a JSON object",
         );
     }
+    let state = match api.routes {
+        Routes::Single(state) => state,
+        Routes::All(directory) => {
+            let Some((state, model)) = body["model"].as_str().and_then(|id| directory.resolve(id))
+            else {
+                return error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "selected model is unavailable; check /v1/models",
+                );
+            };
+            body["model"] = json!(model);
+            state
+        }
+    };
     let incoming = if uri.path().ends_with("/messages") {
         Protocol::Anthropic
     } else if uri.path().ends_with("/responses") {
@@ -323,14 +391,18 @@ async fn handle(
     let upstream = match request.send().await {
         Ok(response) => response,
         Err(_) => {
+            state.probe_requested.notify_one();
             return error(
                 StatusCode::BAD_GATEWAY,
                 "could not reach backend; check backend access, URL and TLS configuration",
-            )
+            );
         }
     };
     if !upstream.status().is_success() {
         let status = upstream.status();
+        if status.is_server_error() || status == StatusCode::NOT_FOUND {
+            state.probe_requested.notify_one();
+        }
         // Do not echo upstream bodies that may contain credentials or reverse-proxy diagnostics.
         return error(status, &format!("backend returned HTTP {status}"));
     }
@@ -375,7 +447,12 @@ async fn handle(
         );
     }
     if incoming == state.backend.protocol {
-        return sse_response(Body::from_stream(upstream.bytes_stream()));
+        let stream = upstream.bytes_stream().inspect(move |chunk| {
+            if chunk.is_err() {
+                state.probe_requested.notify_one();
+            }
+        });
+        return sse_response(Body::from_stream(stream));
     }
     let from = state.backend.protocol;
     let output = async_stream::stream! {
@@ -385,7 +462,7 @@ async fn handle(
         while let Some(chunk) = chunks.next().await {
             let chunk = match chunk {
                 Ok(chunk) => chunk,
-                Err(_) => { yield Ok::<Bytes, std::io::Error>(stream_error("backend stream interrupted")); return; }
+                Err(_) => { state.probe_requested.notify_one(); yield Ok::<Bytes, std::io::Error>(stream_error("backend stream interrupted")); return; }
             };
             buffer.extend_from_slice(&chunk);
             if buffer.len() > 32 * 1024 * 1024 {

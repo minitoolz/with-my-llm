@@ -8,10 +8,11 @@ Configure your backends once, then choose how to work:
 
 | What you want to do | Command | What with-my-llm handles |
 | --- | --- | --- |
-| Code with a local model | `wmlm opencode --backend local` | Connects the agent to your saved backend and model. |
-| Try another agent on the same model | `wmlm codex --backend local` | Adapts supported API requests to the backend's protocol. |
-| Use a model on a remote GPU | `wmlm opencode --backend home-gpu` | Starts the configured SSH tunnel or proxy, waits for connectivity, and cleans up on exit. |
-| Try a different model for one session | `wmlm opencode --model unsloth/Qwen3.8-27B-GGUF` | Overrides the model for that run without changing your saved default. |
+| Use models from all backends | `wmlm opencode` | Choose a discovered model during the session. |
+| Code with a local model | `wmlm opencode --specified-only --backend local` | Connects the agent to your saved backend and model. |
+| Try another agent on the same model | `wmlm codex --specified-only --backend local` | Adapts supported API requests to the backend's protocol. |
+| Use a model on a remote GPU | `wmlm opencode --specified-only --backend home-gpu` | Starts the configured SSH tunnel or proxy, waits for connectivity, and cleans up on exit. |
+| Try a different model for one session | `wmlm opencode --model unsloth/Qwen3.8-27B-GGUF` | Sets the preferred starting model for that run without changing your saved default. |
 
 Supported coding agents: **Pi**, **OpenCode**, **Codex (experimental)**, and **Claude Code (experimental)**.
 
@@ -60,7 +61,7 @@ Choose **Add backend**, give it a name such as `local`, and enter its connection
 
 Choose **Direct** for **Backend access** if the server is already reachable. For a remote server that needs a tunnel, follow [SSH tunnels and proxies](#ssh-tunnels-and-proxies).
 
-Choose **Bind agent**, select your agent and backend, then **Exit**. From your project directory, start the agent:
+To set a preferred starting backend, choose **Bind agent** and select your agent and backend. Choose **Exit** to finish setup. From your project directory, start the agent:
 
 ```sh
 wmlm opencode
@@ -81,7 +82,7 @@ wmlm opencode -arg
 wmlm opencode -arg -- serve
 ```
 
-`-arg` (also `--arg`) prints a JSON array of the automatically added arguments. For OpenCode, it checks the installed CLI's help for `--standalone` support. Other agents use your selected backend configuration; values only known at launch appear as `<bridge-url>`, `<discovered-model>`, or `<temporary-extension>`.
+`-arg` (also `--arg`) prints a JSON array of the automatically added arguments. For OpenCode, it checks the installed CLI's help for `--standalone` support. Values determined at launch appear as placeholders such as `<bridge-url>`, `<discovered-model>`, `<temporary-catalog>`, or `<temporary-extension>`.
 
 Use `-x` (also `--no-auto-args`) to disable all automatic arguments for one launch:
 
@@ -163,17 +164,35 @@ wmlm cfg web-search brave --api-key-file /path/to/brave-key
 
 The Brave key file is plain text; `-` reads stdin. One trailing line ending is removed. Omit `--api-key-file` to retain an already configured Brave key.
 
+### Switch between backends in one session
+
+Run `wmlm opencode` or `wmlm pi` to make models from all registered backends available in one conversation. OpenCode's `/models` and Pi's `/model` show IDs such as `wmlm:home/unsloth/Qwen`. The backend name tells you where the conversation will be sent. Reopen the picker to see newly discovered models. Codex gets the list available at startup. Claude Code starts with the selected model.
+
+The launcher starts each saved access command and probes all model lists in parallel. Only models returned by a successful authenticated list request are available. To prefer a backend and model for this launch, use `wmlm opencode --backend home --model unsloth/Qwen`. Otherwise, wmlm prefers the agent binding, then the backend default and its first advertised model. When the preferred backend is unavailable, it selects an available backend in name order and prints the starting model.
+
+By default, wmlm allows 10 seconds for initial discovery and starts sooner if all backends respond. If the list is still empty at 10 seconds, the first result starts the agent. An empty list at 30 seconds ends the launch with an error. After launch, healthy catalogs refresh every 10 minutes and failed connections retry in the background. A tunnel outage can interrupt the current response. The conversation stays open so you can retry after recovery or select a different model.
+
+Change these times under **Model discovery timing** in `wmlm cfg` or with this command.
+
+```sh
+wmlm cfg model-probing --soft-timeout-secs 10 --hard-timeout-secs 30 --refresh-interval-secs 600
+```
+
+### Use a single backend
+
+Use `wmlm opencode --specified-only` to connect only to the agent’s bound backend, or `wmlm opencode --specified-only --backend home` to select one for this run. Only the selected backend’s access command runs. A configured model can be used directly on servers without a model-list endpoint.
+
 ### Configuration defaults
 
 A model supplied with `--model` overrides the agent's saved model, which overrides the backend's default.
 
 Use `{PORT}` to choose an available local port automatically. For example, pair the backend URL `http://127.0.0.1:{PORT}/v1` with the access command `ssh -N -L {PORT}:localhost:8000 user@host`. The same port is used throughout the session, including reconnection and cleanup.
 
-Set **Random port candidates** in `wmlm cfg` to change the default range, `1024-65535`. You can enter individual ports, ranges, or a combination such as `3000, 8000-8100, 9000`. If no candidate is available, the launch stops with an error. This checks ports on your machine, not on the remote server.
+Set **Random port candidates** in `wmlm cfg` to change the default range, `1024-65535`. You can enter individual ports, ranges, or a combination such as `3000, 8000-8100, 9000`. If no candidate is available, default discovery retries that backend. With `--specified-only`, the launch stops with an error. This checks ports on your machine, not on the remote server.
 
-Leave both model fields blank to select the first model advertised by your backend. OpenCode and Pi also let you choose from the discovered models during the session. Restart with-my-llm to refresh the available models.
+Leave both model fields blank to select the first model advertised by your backend. OpenCode and Pi also let you choose from the discovered models during the session. For a single-backend launch, restart with-my-llm to refresh the available models.
 
-If discovery fails or returns no models, the agent will not launch. Set `--model MODEL` for servers without a model-list endpoint.
+With `--specified-only`, discovery must succeed if no model is configured. For servers without a model-list endpoint, use `--specified-only --model MODEL`.
 
 Using a local model through with-my-llm leaves your ordinary Codex model default unchanged. Your existing Codex sessions and skills remain accessible, but model and settings changes made inside a with-my-llm-launched Codex session are discarded on exit. To change your usual Codex defaults, launch Codex directly.
 
@@ -200,7 +219,7 @@ For example, to reach a model server listening on port `8000` on an SSH host nam
    ```
 
 3. Choose **Stay running during the agent session** for the command lifecycle.
-4. Save the backend, then launch with `wmlm opencode --backend home-gpu`.
+4. Save the backend, then launch with `wmlm opencode --specified-only --backend home-gpu`.
 
 Replace `home-gpu` and the ports with your own connection details. SSH must be installed and able to authenticate without a password prompt. with-my-llm waits for the local port to become reachable before launching the agent. After launch, an unexpected tunnel exit triggers reconnection while the agent stays running.
 
@@ -267,7 +286,7 @@ wmlm codex -- -c model_context_window=65536
 - **401 Unauthorized:** update the backend's credentials with `wmlm cfg`.
 - **Model not found:** check the exact model ID, including its namespace, and confirm the server has loaded it.
 - **Connection timeout:** check the backend URL, server availability, and any SSH or proxy command. A reachable port alone does not confirm valid credentials or a loaded model.
-- **Agent stops after a connection loss:** managed access recovery reports `backend access restored` when ready. Agent exits report their exit code or terminating signal; SIGTERM and SIGINT received by with-my-llm are reported separately. The launcher exits when the agent exits; an in-flight model request can fail during recovery. With **Direct** access, restart separately launched tunnels yourself or configure a managed access command.
+- **Agent stops after a connection loss:** managed access recovery reports `backend access restored` when ready. Agent exits report their exit code or terminating signal; the launcher reports SIGTERM, SIGINT, and terminal hangup (SIGHUP) separately. The launcher exits when the agent exits; an in-flight model request can fail during recovery. With **Direct** access, restart separately launched tunnels yourself or configure a managed access command.
 - **WebFetch blocked or rejected:** restart with-my-llm after updating it. Website errors such as HTTP 402 or 403 can still prevent fetching even when with-my-llm allows the request.
 
 ## Contributing
