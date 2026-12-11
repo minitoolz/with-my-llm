@@ -281,3 +281,27 @@ async fn backend_test_checks_models_and_cleans_up_without_changing_configuration
     assert!(cleanup.exists());
     server.abort();
 }
+
+#[test]
+fn probe_settings_validate_as_one_change_and_preserve_omitted_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let defaults = success(&path, &["show"], None);
+    assert_eq!(defaults["model_probe_soft_timeout_secs"], 10);
+    assert_eq!(defaults["model_probe_hard_timeout_secs"], 30);
+    assert_eq!(defaults["model_catalog_refresh_interval_secs"], 600);
+    success(
+        &path,
+        &["model-probing", "--refresh-interval-secs", "20"],
+        None,
+    );
+    let before = saved(&path);
+    assert_eq!(before["model_catalog_refresh_interval_secs"], 20);
+    assert_eq!(before["model_probe_hard_timeout_secs"], 30);
+    assert!(
+        !invoke(&path, &["model-probing", "--hard-timeout-secs", "5"], None)
+            .status
+            .success()
+    );
+    assert_eq!(saved(&path), before);
+}

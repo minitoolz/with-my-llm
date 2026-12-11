@@ -36,7 +36,12 @@ pub fn parse_candidates(input: &str) -> Result<Vec<u16>> {
 }
 
 pub fn choose(candidates: &str) -> Result<u16> {
+    choose_excluding(candidates, &BTreeSet::new())
+}
+
+pub fn choose_excluding(candidates: &str, used: &BTreeSet<u16>) -> Result<u16> {
     let mut ports = parse_candidates(candidates)?;
+    ports.retain(|port| !used.contains(port));
     while !ports.is_empty() {
         // The final four UUID v4 bytes contain only random bits. Rejection
         // sampling keeps each remaining candidate equally likely.

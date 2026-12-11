@@ -46,6 +46,7 @@ fn fixture_for_agent(
         .arg("--config")
         .arg(&config)
         .arg(agent_name)
+        .arg("--specified-only")
         .env("CODEX_HOME", &codex_home)
         .env(
             "PATH",
@@ -59,6 +60,26 @@ fn fixture_for_agent(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     (directory, command, listener)
+}
+
+#[test]
+fn specified_only_leaves_other_backends_idle() {
+    let (directory, mut command, _listener) = fixture("exit 0", "true", false);
+    let path = directory.path().join("credential.json");
+    let marker = directory.path().join("other-started");
+    let mut cfg: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    cfg["backends"]["other"] = json!({
+        "url": "http://127.0.0.1:1", "protocol": "responses",
+        "access": {"command": format!("touch {}", quote(&marker))}
+    });
+    fs::write(path, cfg.to_string()).unwrap();
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!marker.exists());
 }
 
 #[test]
@@ -638,6 +659,7 @@ async fn all_agents_launch_with_discovered_default_model() {
             .arg("--config")
             .arg(config)
             .arg(agent_name)
+            .arg("--specified-only")
             .env("CODEX_HOME", directory.path().join("codex-home"))
             .env(
                 "PATH",
@@ -848,6 +870,7 @@ fn agent_instructions_do_not_read_config_or_accept_launch_options() {
     for args in [
         vec!["--backend", "local", "agents"],
         vec!["-x", "agents"],
+        vec!["--specified-only", "agents"],
         vec!["-arg", "agents"],
         vec!["agents", "--", "serve"],
     ] {

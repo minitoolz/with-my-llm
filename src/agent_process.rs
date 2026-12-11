@@ -2,6 +2,38 @@
 use std::{io, os::unix::process::CommandExt, process::ExitStatus, time::Duration};
 use tokio::process::Child;
 
+use tokio::signal::unix::{signal, Signal, SignalKind};
+
+pub struct ShutdownSignals {
+    terminate: Signal,
+    interrupt: Signal,
+    hangup: Signal,
+}
+
+impl ShutdownSignals {
+    pub fn install() -> io::Result<Self> {
+        Ok(Self {
+            terminate: signal(SignalKind::terminate())?,
+            interrupt: signal(SignalKind::interrupt())?,
+            hangup: signal(SignalKind::hangup())?,
+        })
+    }
+    pub async fn recv(&mut self) -> i32 {
+        let (signal, name) = tokio::select! {
+            _ = self.terminate.recv() => (libc::SIGTERM, "SIGTERM"),
+            _ = self.interrupt.recv() => (libc::SIGINT, "SIGINT"),
+            _ = self.hangup.recv() => (libc::SIGHUP, "SIGHUP"),
+        };
+        use std::io::Write;
+        // The terminal itself may have gone away.
+        let _ = writeln!(
+            io::stderr(),
+            "wmlm: launcher received {name}; ending session"
+        );
+        signal
+    }
+}
+
 pub struct AgentProcess {
     child: Child,
     group: libc::pid_t,
@@ -83,6 +115,21 @@ impl AgentProcess {
         })
     }
 
+    pub async fn run(&mut self, agent: &str, signals: &mut ShutdownSignals) -> io::Result<u8> {
+        use std::os::unix::process::ExitStatusExt;
+        tokio::select! {
+            result = self.wait() => {
+                let status = result?;
+                eprintln!("wmlm: {agent} exited with {status}");
+                Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(1)).clamp(0,255) as u8)
+            }
+            signal = signals.recv() => {
+                self.shutdown(signal).await;
+                Ok(128 + signal as u8)
+            }
+        }
+    }
+
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         if self.group > 0 {
             loop {
@@ -96,7 +143,12 @@ impl AgentProcess {
                     )
                 };
                 if result == -1 {
-                    return Err(io::Error::last_os_error());
+                    let error = io::Error::last_os_error();
+                    // A companion exiting can interrupt waitid while the agent is still alive.
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(error);
                 }
                 if info.si_signo != 0 {
                     break;

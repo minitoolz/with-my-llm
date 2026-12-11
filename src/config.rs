@@ -22,6 +22,12 @@ pub enum Protocol {
 pub struct Config {
     #[serde(default = "crate::random_port::default_candidates")]
     pub random_port_candidates: String,
+    #[serde(default = "soft_timeout")]
+    pub model_probe_soft_timeout_secs: u32,
+    #[serde(default = "hard_timeout")]
+    pub model_probe_hard_timeout_secs: u32,
+    #[serde(default = "catalog_refresh")]
+    pub model_catalog_refresh_interval_secs: u32,
     #[serde(default)]
     pub backends: BTreeMap<String, Backend>,
     #[serde(default)]
@@ -29,10 +35,23 @@ pub struct Config {
     #[serde(default)]
     pub web_search: SearchProvider,
 }
+fn soft_timeout() -> u32 {
+    10
+}
+fn hard_timeout() -> u32 {
+    30
+}
+fn catalog_refresh() -> u32 {
+    600
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             random_port_candidates: crate::random_port::default_candidates(),
+            model_probe_soft_timeout_secs: soft_timeout(),
+            model_probe_hard_timeout_secs: hard_timeout(),
+            model_catalog_refresh_interval_secs: catalog_refresh(),
             backends: BTreeMap::new(),
             agents: BTreeMap::new(),
             web_search: SearchProvider::default(),
@@ -231,6 +250,15 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.model_probe_hard_timeout_secs > 0
+                && self.model_probe_soft_timeout_secs <= self.model_probe_hard_timeout_secs,
+            "Model probe hard timeout must be positive and at least the soft timeout"
+        );
+        anyhow::ensure!(
+            self.model_catalog_refresh_interval_secs > 0,
+            "Catalog refresh interval must be positive"
+        );
         crate::random_port::parse_candidates(&self.random_port_candidates)?;
         self.web_search.validate()?;
         for (name, backend) in &self.backends {
