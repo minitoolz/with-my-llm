@@ -375,24 +375,44 @@ fn prepare_target(
     candidates: &str,
     used: &Mutex<BTreeSet<u16>>,
 ) -> Result<(Backend, Arc<BridgeState>)> {
-    let (backend, search) = if template.uses_random_port() || search.uses_random_port() {
-        let mut used = used
-            .lock()
-            .map_err(|_| anyhow::anyhow!("port selection interrupted"))?;
-        let port = crate::random_port::choose_excluding(candidates, &used)?;
-        used.insert(port);
-        (template.with_port(port), search.with_port(port))
-    } else {
-        (template.clone(), search.clone())
+    let prepare = |backend: Backend, search| -> Result<_> {
+        let state = BridgeState::new(backend.clone(), None, search)?;
+        Ok((backend, state))
     };
-    let state = BridgeState::new(backend.clone(), None, search)?;
-    Ok((backend, state))
+    if !template.uses_random_port() && !search.uses_random_port() {
+        return prepare(template.clone(), search.clone());
+    }
+    let mut used = used
+        .lock()
+        .map_err(|_| anyhow::anyhow!("port selection interrupted"))?;
+    let port = crate::random_port::choose_excluding(candidates, &used)?;
+    let target = prepare(template.with_port(port), search.with_port(port))?;
+    used.insert(port);
+    Ok(target)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_successful_target_preparation_reserves_the_port() {
+        let backend: Backend = serde_json::from_value(json!({
+            "url": "http://localhost:{PORT}", "protocol": "responses"
+        }))
+        .unwrap();
+        let port = crate::random_port::choose(crate::random_port::DEFAULT_CANDIDATES).unwrap();
+        let candidates = port.to_string();
+        let used = Mutex::new(BTreeSet::new());
+        let invalid_search = SearchProvider::Searxng { url: String::new() };
+
+        assert!(prepare_target(&backend, &invalid_search, &candidates, &used).is_err());
+        let (target, _) = prepare_target(&backend, &SearchProvider::Public, &candidates, &used)
+            .expect("failed preparation must leave the only candidate available");
+        assert_eq!(target.url, format!("http://localhost:{port}"));
+        assert!(prepare_target(&backend, &SearchProvider::Public, &candidates, &used).is_err());
+    }
 
     #[test]
     fn initial_preferences_respect_backend_scope_and_advertised_order() {
