@@ -16,15 +16,25 @@ Random-port substitution is always enabled when a `{PORT}` placeholder is used. 
 
 Use `{PORT}` in a backend URL, API key, access command, or cleanup command to insert the selected port. Matching ignores letter case, so `{port}` and `{PoRT}` also work. For example, combine `http://127.0.0.1:{PORT}/v1` with `ssh -N -L {port}:localhost:8000 user@host`. HTTP Basic credentials and web-search URLs/API keys also support the placeholder. Fixed values continue to work without a placeholder.
 
-Immediately before starting backend access for a launch or connection test, with-my-llm picks a local TCP port that it can open, bind, and listen on. It skips this check when the backend has no `{PORT}` placeholder (unless the launch needs one for its web-search URL or API key). That port stays the same through access-command restarts and cleanup. with-my-llm saves the templates, not the substituted values. Availability checks cover local IPv4 and IPv6 (where supported), releasing the sockets before starting the access command, so another process can still claim the port during startup. Remote port availability is not checked. If no candidate can be opened and listened on, with-my-llm stops before launching the tunnel or coding agent and prints `Unable to assign a port in the port range: ...`. Once the tunnel starts, it owns the selected port; with-my-llm waits for backend readiness before launching the coding agent. In the credential JSON, the setting is `"random_port_candidates": "1024-65535"`; existing configurations use this default automatically.
+Immediately before starting backend access for a launch or connection test, with-my-llm picks a local TCP port that it can open, bind, and listen on. It skips this check when the backend has no `{PORT}` placeholder (unless the launch needs one for its web-search URL or API key). That port stays the same through access-command restarts and cleanup. with-my-llm saves the templates, not the substituted values. Availability checks cover local IPv4 and IPv6 (where supported), releasing the sockets before starting the access command, so another process can still claim the port during startup. Remote port availability is not checked. With `--specified-only`, if no candidate can be opened and listened on, with-my-llm stops before launching the tunnel or coding agent and prints `Unable to assign a port in the port range: ...`. Once the tunnel starts, it owns the selected port; with-my-llm waits for backend readiness before launching the coding agent. In the credential JSON, the setting is `"random_port_candidates": "1024-65535"`; existing configurations use this default automatically.
 
-## Model discovery
+## Single-backend discovery with `--specified-only`
 
 Leave both model fields blank to discover models from the backend's OpenAI-compatible `GET /v1/models` endpoint. All agents initially select the first model returned by the backend. This discovered default does not pin requests to that model. OpenCode and Pi also register the returned models in their session catalogs for model selection.
 
 The bridge also exposes the discovered catalog to clients that request it. Discovery runs after backend access is established, uses the backend's credentials, and caches the list for the session. Restart with-my-llm to refresh it.
 
 If discovery fails or returns no models, with-my-llm reports an error before launching the agent; set `--model MODEL` for servers without a model-list endpoint.
+
+## Multi-backend discovery
+
+By default, each backend owns its access session, resolved port, authenticated HTTP client, and discovery worker. Workers publish validated nonempty upstream lists to a shared session catalog. Entries use `wmlm:<backend>/<raw ID>`. The backend component escapes `%` as `%25` and `/` as `%2F`. A request must resolve to a currently advertised ID. The bridge sends the raw ID through the existing protocol adapter and keeps the chosen upstream for the lifetime of the request, including streaming and auxiliary calls.
+
+The soft and hard timers share a start time. A successful launch cancels the startup deadline and keeps workers running until agent exit or a shutdown signal. A failed probe or exited persistent access process withdraws only that backend, cleans up its access session, and retries after two seconds. Reconnect and cleanup commands run in separate POSIX sessions so an SSH password prompt cannot take the foreground terminal away from the agent. Managed health checks may detect outages sooner than the normal catalog refresh. A successful health check alone does not shorten the configured refresh interval.
+
+OpenCode receives an atomically replaced session-private config file. Pi loads a temporary extension that polls the in-memory bridge catalog and updates its provider when IDs change. Neither mechanism generates inference requests during discovery. Codex receives a session-private initial model catalog alongside the selected startup ID. Claude Code receives the startup model through its arguments and environment. Both send inference to the same live bridge.
+
+After building, `python3 scripts/smoke_tunnel.py` exercises an installed OpenCode on a controlling PTY with a local TCP forwarder. It kills the forwarder, forces repeated reconnect failures, and checks the foreground process and conversation through the next successful turn in both launch modes.
 
 ## Managed access recovery
 

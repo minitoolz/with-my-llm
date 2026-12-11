@@ -165,7 +165,7 @@ def run_agent(agent, launcher=None):
                 forwarded = ["exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--json"]
             else:
                 forwarded = command[1:] + ["--allowedTools", "Read"]
-            command = [str(Path(launcher).resolve()), "--config", str(config_path), agent, "--"] + forwarded
+            command = [str(Path(launcher).resolve()), "--config", str(config_path), agent, "--specified-only", "--"] + forwarded
             command.extend(["--", "Use the requested local tool, then reply WMLM_SMOKE_OK."])
         else:
             command.append("Reply with WMLM_SMOKE_OK. Do not use tools.")

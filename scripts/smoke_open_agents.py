@@ -106,7 +106,7 @@ def run(agent, launcher, agent_bin, test_tools):
                     "OPENCODE_DISABLE_AUTOUPDATE": "true", "PI_SKIP_VERSION_CHECK": "1"})
         prompt = "Read fixture.txt, then reply WMLM_OPEN_AGENT_OK." if test_tools else "Reply WMLM_OPEN_AGENT_OK."
         args = ["--print", "--no-session", prompt] if agent == "pi" else ["run", "--format", "json", prompt]
-        command = [str(launcher), "--config", str(config), agent, "--", *args]
+        command = [str(launcher), "--config", str(config), agent, "--specified-only", "--", *args]
         try:
             process = subprocess.Popen(command, cwd=directory, env=env, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True, start_new_session=True)

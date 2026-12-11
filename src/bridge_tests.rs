@@ -529,6 +529,7 @@ async fn classifier_allows_web_tools_without_reviewing_them() {
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let state = BridgeState {
         catalog: tokio::sync::OnceCell::new(),
+        probe_requested: tokio::sync::Notify::new(),
         backend: Backend {
             url,
             protocol: Protocol::ChatCompletions,
@@ -538,7 +539,6 @@ async fn classifier_allows_web_tools_without_reviewing_them() {
         },
         search: SearchProvider::Public,
         model: Some("local".into()),
-        token: "local-token".into(),
         client: reqwest::Client::new(),
     };
     let mut body = json!({"model":"local","messages":[{"role":"user","content":"Search and fetch pages"}],"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1,"rules":{},"auto_mode":{},"trusted_directories":{}}}]});

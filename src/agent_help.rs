@@ -60,7 +60,7 @@ Remote vLLM through SSH or Teleport
   wmlm cfg backend add remote --url 'http://127.0.0.1:{PORT}/v1' --protocol chat_completions --access-command 'tsh ssh -N -L 127.0.0.1:{PORT}:127.0.0.1:8888 HOST' --persistent true --timeout-secs 60
   wmlm cfg bind opencode remote
   wmlm cfg backend test remote
-  wmlm opencode --backend remote
+  wmlm opencode --specified-only --backend remote
 
   For ordinary SSH, replace tsh ssh with ssh. Use backend edit for an existing
   backend. Quote {PORT}: wmlm chooses a local port and substitutes the same value
@@ -75,12 +75,18 @@ Test and choose a model
   This runs saved access/cleanup commands and authenticated model discovery;
   it does not generate a completion or change saved settings. Run it when a
   connection test is within the user's requested scope, not for inspection alone.
-  With no configured model, launch discovers models from /v1/models and chooses
-  the first one. Use an advertised model ID rather than guessing a filesystem path.
+  With --specified-only and no configured model, wmlm selects the first model
+  advertised by the selected backend at /v1/models.
   wmlm cfg backend edit NAME --model MODEL
-  wmlm opencode --backend NAME --model MODEL
+  wmlm opencode --specified-only --backend NAME --model MODEL
   --model overrides the agent binding, then the backend model. A launch with an
-  explicit model skips discovery; backend test still requires the models endpoint.
+  explicit model skips discovery in single-backend mode.
+  wmlm opencode --backend NAME --model MODEL
+  wmlm pi
+  By default, wmlm starts registered access commands in parallel and requires
+  authenticated model discovery even with --model. The bridge exposes IDs
+  like wmlm:home/org/model. A fallback is selected only at startup.
+  wmlm cfg model-probing --soft-timeout-secs 10 --hard-timeout-secs 30 --refresh-interval-secs 600
 
 Agent arguments
   Put wmlm options before -- and forwarded agent arguments after it.

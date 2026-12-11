@@ -33,6 +33,7 @@ pub async fn run(alternate_path: Option<&std::path::Path>) -> Result<()> {
                 "Configure web search",
                 "Random port candidates",
                 "View configuration",
+                "Model discovery timing",
                 "Exit",
             ])
             .default(0)
@@ -136,6 +137,26 @@ pub async fn run(alternate_path: Option<&std::path::Path>) -> Result<()> {
             Some(6) => {
                 show(&config);
                 continue;
+            }
+            Some(7) => {
+                let timing = |prompt, current| {
+                    Input::<u32>::with_theme(&theme)
+                        .with_prompt(prompt)
+                        .default(current)
+                        .interact_text()
+                };
+                updated.model_probe_soft_timeout_secs = timing(
+                    "Model probe soft timeout (seconds)",
+                    config.model_probe_soft_timeout_secs,
+                )?;
+                updated.model_probe_hard_timeout_secs = timing(
+                    "Model probe hard timeout (seconds)",
+                    config.model_probe_hard_timeout_secs,
+                )?;
+                updated.model_catalog_refresh_interval_secs = timing(
+                    "Catalog refresh interval (seconds)",
+                    config.model_catalog_refresh_interval_secs,
+                )?;
             }
             _ => return Ok(()),
         }

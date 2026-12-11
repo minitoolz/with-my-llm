@@ -113,6 +113,15 @@ def main():
             send()
             expect("Saved to")
             expect("Add backend")
+            send(b"\x1b[B" * 7 + b"\r")
+            expect("Model probe soft timeout")
+            send(b"3\r")
+            expect("Model probe hard timeout")
+            send(b"9\r")
+            expect("Catalog refresh interval")
+            send(b"120\r")
+            expect("Saved to")
+            expect("Add backend")
             # Exit is the final item. Wrap upward from the default first item
             # so adding another menu action cannot silently select the wrong one.
             send(b"\x1b[A")
@@ -129,6 +138,9 @@ def main():
                             raise
             assert child.returncode == 0
             data = json.loads(config.read_text())
+            assert data["model_probe_soft_timeout_secs"] == 3
+            assert data["model_probe_hard_timeout_secs"] == 9
+            assert data["model_catalog_refresh_interval_secs"] == 120
             assert data["random_port_candidates"] == "8000 - 8100,9000"
             assert data["agents"]["pi"]["backend"] == "smoke"
             assert data["backends"]["smoke"]["model"] is None

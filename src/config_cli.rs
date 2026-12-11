@@ -43,6 +43,15 @@ enum Command {
         #[command(subcommand)]
         provider: SearchCommand,
     },
+    /// Configure parallel model discovery (times in seconds)
+    ModelProbing {
+        #[arg(long)]
+        soft_timeout_secs: Option<u32>,
+        #[arg(long)]
+        hard_timeout_secs: Option<u32>,
+        #[arg(long)]
+        refresh_interval_secs: Option<u32>,
+    },
     /// Set random port candidates (individual ports and ranges)
     Ports { candidates: String },
 }
@@ -349,6 +358,21 @@ pub async fn run(options: Options, alternate_path: Option<&std::path::Path>) -> 
                     SearchProvider::Brave { api_key }
                 }
             };
+        }
+        Command::ModelProbing {
+            soft_timeout_secs,
+            hard_timeout_secs,
+            refresh_interval_secs,
+        } => {
+            if let Some(n) = soft_timeout_secs {
+                config.model_probe_soft_timeout_secs = n;
+            }
+            if let Some(n) = hard_timeout_secs {
+                config.model_probe_hard_timeout_secs = n;
+            }
+            if let Some(n) = refresh_interval_secs {
+                config.model_catalog_refresh_interval_secs = n;
+            }
         }
         Command::Ports { candidates } => config.random_port_candidates = candidates,
     }

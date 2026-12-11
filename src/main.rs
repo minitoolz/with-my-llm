@@ -8,6 +8,7 @@ mod config;
 mod config_cli;
 mod connection_test;
 mod hosted_search;
+mod multi;
 mod protocol;
 mod random_port;
 mod tui;
@@ -22,7 +23,7 @@ use std::process::ExitCode;
 #[command(
     name = "wmlm",
     version,
-    about = "Launch coding agents with your own LLM backend",
+    about = "Launch coding agents with models from all registered backends",
     after_help = "For coding-agent instructions and noninteractive setup examples, run: wmlm agents",
     subcommand_precedence_over_arg = true
 )]
@@ -32,6 +33,9 @@ struct Cli {
     /// Use an alternate credential file
     #[arg(long, global = true)]
     config: Option<std::path::PathBuf>,
+    /// Use only the backend selected by --backend or the agent binding
+    #[arg(long)]
+    specified_only: bool,
     /// Override this agent's default backend
     #[arg(long)]
     backend: Option<String>,
@@ -101,6 +105,7 @@ async fn main() -> ExitCode {
     let cli = Cli::parse_from(args);
     if cli.command.is_some()
         && (cli.agent.is_some()
+            || cli.specified_only
             || cli.backend.is_some()
             || cli.model.is_some()
             || cli.show_arguments
@@ -142,6 +147,7 @@ async fn run(cli: Cli) -> Result<u8> {
     }
     let agent = cli
         .agent
+        .clone()
         .context("specify an agent (pi, opencode, codex, claude), or run wmlm cfg")?;
     let agent = if agent == "claude-code" {
         "claude".to_owned()
@@ -168,10 +174,13 @@ async fn run(cli: Cli) -> Result<u8> {
         return Ok(0);
     }
 
-    let config = match cli.config {
-        Some(path) => config::Config::load_from(&path)?,
+    let config = match &cli.config {
+        Some(path) => config::Config::load_from(path)?,
         None => config::Config::load()?,
     };
+    if !cli.specified_only {
+        return multi::launch(&cli, config, &agent, &args).await;
+    }
     let binding = config.agents.get(&agent);
     let backend_name = cli
         .backend
@@ -206,8 +215,7 @@ async fn run(cli: Cli) -> Result<u8> {
         return Ok(0);
     }
     // Install signal handlers before any access command is started.
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let mut signals = agent_process::ShutdownSignals::install()?;
     // Assign immediately before starting backend access. Fixed configurations
     // need no local listening port, even if all candidates are occupied.
     let (backend, search) = if backend.uses_random_port() || config.web_search.uses_random_port() {
@@ -225,7 +233,7 @@ async fn run(cli: Cli) -> Result<u8> {
         model,
         search,
         &mut access,
-        (&mut terminate, &mut interrupt),
+        &mut signals,
     )
     .await;
     access.cleanup().await;
@@ -241,16 +249,11 @@ async fn launch(
     model: Option<String>,
     search: config::SearchProvider,
     access: &mut access::AccessSession,
-    signals: (
-        &mut tokio::signal::unix::Signal,
-        &mut tokio::signal::unix::Signal,
-    ),
+    signals: &mut agent_process::ShutdownSignals,
 ) -> Result<u8> {
-    let (terminate, interrupt) = signals;
     tokio::select! {
         result = access.start(&backend.url) => result?,
-        _ = terminate.recv() => return Ok(143),
-        _ = interrupt.recv() => return Ok(130),
+        signal = signals.recv() => return Ok(128 + signal as u8),
     }
     let upstream_protocol = backend.protocol;
     let bridge = bridge::Bridge::start_with_search(backend, model.clone(), search).await?;
@@ -258,8 +261,7 @@ async fn launch(
         tokio::select! {
             result = bridge.model_ids() => result?,
             never = access.supervise(&bridge) => match never {},
-            _ = terminate.recv() => return Ok(143),
-            _ = interrupt.recv() => return Ok(130),
+            signal = signals.recv() => return Ok(128 + signal as u8),
         }
     } else {
         Vec::new()
@@ -273,40 +275,39 @@ async fn launch(
         upstream_protocol,
         &discovered_models,
         automatic,
+        false,
     )?;
     let mut child =
         agent_process::AgentProcess::spawn(launch.take_command()).with_context(|| {
             format!("could not launch {agent}; install the agent and ensure it is on PATH")
         })?;
-    let status = tokio::select! {
-        status = child.wait() => status?,
+    tokio::select! {
+        result = child.run(agent, signals) => Ok(result?),
         never = access.supervise(&bridge) => match never {},
-        _ = terminate.recv() => {
-            eprintln!("wmlm: received SIGTERM; stopping {agent}");
-            child.shutdown(libc::SIGTERM).await;
-            return Ok(143);
-        }
-        _ = interrupt.recv() => {
-            eprintln!("wmlm: received SIGINT; stopping {agent}");
-            child.shutdown(libc::SIGINT).await;
-            return Ok(130);
-        }
-    };
-    eprintln!("wmlm: {agent} exited with {status}");
-    drop(child);
-    // Keep temporary agent configuration and the proxy alive until the child exits.
-    drop(launch);
-    drop(bridge);
-    use std::os::unix::process::ExitStatusExt;
-    Ok(status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or(1))
-        .clamp(0, 255) as u8)
+    }
 }
 
 #[cfg(test)]
 mod cli_tests {
     use super::*;
+
+    #[test]
+    fn discovery_is_default_and_specified_only_is_opt_in() {
+        assert!(!Cli::try_parse_from(["wmlm", "pi"]).unwrap().specified_only);
+        let cli = Cli::try_parse_from(["wmlm", "pi", "--specified-only", "--", "-a", "--use-all"])
+            .unwrap();
+        assert!(cli.specified_only);
+        assert_eq!(cli.args, ["-a", "--use-all"]);
+        for removed in ["-a", "--use-all"] {
+            assert_eq!(
+                Cli::try_parse_from(["wmlm", "pi", removed])
+                    .err()
+                    .unwrap()
+                    .kind(),
+                clap::error::ErrorKind::UnknownArgument
+            );
+        }
+    }
 
     #[test]
     fn automatic_argument_controls_respect_the_separator_and_option_values() {

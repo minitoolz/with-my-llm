@@ -17,8 +17,9 @@ use crate::config::Protocol;
 /// Keep temporary agent configuration alive until the child exits.
 pub struct AgentLaunch {
     pub command: Command,
-    _extension: Option<NamedTempFile>,
+    _session_file: Option<NamedTempFile>,
     _codex_home: Option<TempDir>,
+    live_config: Option<(TempDir, Value)>,
 }
 
 /// CLI overrides do not isolate writes made by Codex itself. Give each launch
@@ -60,6 +61,15 @@ fn isolated_codex_home(source: &Path) -> Result<TempDir> {
 }
 
 impl AgentLaunch {
+    pub fn update_catalog(&mut self, entries: &[Value]) -> Result<()> {
+        if let Some((dir, config)) = &mut self.live_config {
+            let ids = entries.iter().filter_map(|v| v["id"].as_str());
+            config["provider"]["wmlm"]["models"] = opencode_models(ids);
+            write_catalog_file(dir.path(), config)?;
+        }
+        Ok(())
+    }
+
     /// Move the process configuration out while retaining temporary resources.
     pub fn take_command(&mut self) -> Command {
         std::mem::replace(
@@ -136,6 +146,7 @@ pub fn prepare(
         upstream_protocol,
         discovered_models,
         true,
+        false,
     )
 }
 
@@ -149,6 +160,7 @@ pub fn prepare_with_arguments(
     upstream_protocol: Protocol,
     discovered_models: &[String],
     automatic: bool,
+    live_catalog: bool,
 ) -> Result<AgentLaunch> {
     protocol(agent)?;
     let base = base_url.trim_end_matches('/');
@@ -165,13 +177,26 @@ pub fn prepare_with_arguments(
     } else {
         agent
     });
-    let mut extension = None;
+    let mut session_file = None;
     let mut codex_home = None;
+    let mut live_config = None;
     command.env("WMLM_API_KEY", token);
     match agent {
         "codex" => {
             if automatic && upstream_protocol != Protocol::Responses {
                 eprintln!("wmlm: protocol conversion disables Codex reasoning and provider-hosted search for this session");
+            }
+            if live_catalog && automatic {
+                let file = tempfile::Builder::new()
+                    .prefix("wmlm-catalog-")
+                    .suffix(".json")
+                    .tempfile()?;
+                let models: Vec<_> = model_ids
+                    .iter()
+                    .map(|id| crate::bridge::codex_model(id))
+                    .collect();
+                serde_json::to_writer(file.as_file(), &json!({"models":models}))?;
+                session_file = Some(file);
             }
             let source = std::env::var_os("CODEX_HOME")
                 .filter(|value| !value.is_empty())
@@ -215,7 +240,18 @@ pub fn prepare_with_arguments(
         }
         "opencode" => {
             let config = opencode_config(&api, token, selected_model, &model_ids);
-            command.env("OPENCODE_CONFIG_CONTENT", serde_json::to_string(&config)?);
+            if live_catalog {
+                let dir = tempfile::Builder::new()
+                    .prefix("wmlm-opencode-")
+                    .tempdir()?;
+                write_catalog_file(dir.path(), &config)?;
+                command
+                    .env_remove("OPENCODE_CONFIG_CONTENT")
+                    .env("OPENCODE_CONFIG", dir.path().join("opencode.json"));
+                live_config = Some((dir, config));
+            } else {
+                command.env("OPENCODE_CONFIG_CONTENT", serde_json::to_string(&config)?);
+            }
         }
         "pi" => {
             let mut file = tempfile::Builder::new()
@@ -223,14 +259,24 @@ pub fn prepare_with_arguments(
                 .suffix(".ts")
                 .tempfile()
                 .context("Creating temporary Pi provider extension")?;
-            let script = pi_extension(base, &api, token, &model_ids);
-            file.write_all(script.as_bytes())?;
+            if live_catalog {
+                writeln!(
+                    file,
+                    "const baseUrl = {};\nconst apiKey = {};\nconst initial = {};",
+                    json!(api),
+                    json!(token),
+                    json!(model_ids)
+                )?;
+                file.write_all(include_bytes!("pi_catalog.ts"))?;
+            } else {
+                file.write_all(pi_extension(base, &api, token, &model_ids).as_bytes())?;
+            }
             file.flush()?;
-            extension = Some(file);
+            session_file = Some(file);
         }
         _ => unreachable!(),
     }
-    let extension_path = extension
+    let session_path = session_file
         .as_ref()
         .map(|file| file.path().to_string_lossy().into_owned());
     if automatic {
@@ -239,15 +285,23 @@ pub fn prepare_with_arguments(
             &api,
             selected_model,
             upstream_protocol,
-            extension_path.as_deref(),
+            session_path.as_deref(),
         ));
     }
     command.args(args);
     Ok(AgentLaunch {
         command,
-        _extension: extension,
+        _session_file: session_file,
         _codex_home: codex_home,
+        live_config,
     })
+}
+
+fn write_catalog_file(dir: &Path, config: &Value) -> Result<()> {
+    let mut file = NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(file.as_file_mut(), config)?;
+    file.persist(dir.join("opencode.json"))?;
+    Ok(())
 }
 
 /// Shared by preview and launch; placeholders are supplied only by preview.
@@ -256,11 +310,15 @@ pub fn automatic_arguments(
     api: &str,
     selected_model: Option<&str>,
     upstream_protocol: Protocol,
-    extension: Option<&str>,
+    session_path: Option<&str>,
 ) -> Vec<String> {
     let mut command = Command::new(agent);
     match agent {
         "codex" => {
+            if let Some(catalog) = session_path {
+                command.args(["-c", &format!("model_catalog_json={}", json!(catalog))]);
+            }
+
             if upstream_protocol != Protocol::Responses {
                 for setting in [
                     "model_reasoning_effort=\"none\"",
@@ -303,7 +361,10 @@ pub fn automatic_arguments(
             }
         }
         "pi" => {
-            command.args(["--extension", extension.unwrap_or("<temporary-extension>")]);
+            command.args([
+                "--extension",
+                session_path.unwrap_or("<temporary-extension>"),
+            ]);
             if let Some(model) = selected_model {
                 command.args(["--provider", "wmlm", "--model", model]);
             }
@@ -335,6 +396,13 @@ pub fn opencode_argument_warning(args: &[String]) -> bool {
             .any(|arg| arg == "--server" || arg.starts_with("--server="))
 }
 
+fn opencode_models<'a>(ids: impl Iterator<Item = &'a str>) -> Value {
+    Value::Object(
+        ids.map(|id| (id.to_owned(), json!({"name":id,"tool_call":true})))
+            .collect(),
+    )
+}
+
 fn opencode_config(api: &str, token: &str, model: Option<&str>, model_ids: &[&str]) -> Value {
     if let Some(model) = model {
         json!({
@@ -345,7 +413,7 @@ fn opencode_config(api: &str, token: &str, model: Option<&str>, model_ids: &[&st
             "provider":{"wmlm":{
                 "npm":"@ai-sdk/openai-compatible", "name":"wmlm",
                 "options":{"baseURL":api,"apiKey":token},
-                "models":model_ids.iter().map(|id| ((*id).to_owned(), json!({"name":id,"tool_call":true}))).collect::<serde_json::Map<String, Value>>()
+                "models":opencode_models(model_ids.iter().copied())
             }}
         })
     } else {
@@ -439,6 +507,7 @@ mod tests {
                 &args,
                 Protocol::ChatCompletions,
                 &[],
+                false,
                 false,
             )
             .unwrap();
@@ -605,7 +674,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        let path = launch._extension.as_ref().unwrap().path().to_owned();
+        let path = launch._session_file.as_ref().unwrap().path().to_owned();
         let script = std::fs::read_to_string(&path).unwrap();
         assert!(script.contains("local/model"));
         assert!(script.contains("openai-completions"));
@@ -624,7 +693,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        let path = launch._extension.as_ref().unwrap().path().to_owned();
+        let path = launch._session_file.as_ref().unwrap().path().to_owned();
         let command = launch.take_command();
         assert_eq!(command.get_program(), "pi");
         assert!(path.exists());
@@ -693,7 +762,7 @@ mod tests {
             assert_eq!(settings["skipWebFetchPreflight"], true);
             assert!(!args.iter().any(|arg| arg.contains("skip-permissions")));
             assert!(!args.iter().any(|arg| arg == "--mcp-config"));
-            assert!(launch._extension.is_none());
+            assert!(launch._session_file.is_none());
         }
     }
 
@@ -731,7 +800,7 @@ mod tests {
                 );
             } else {
                 let script =
-                    std::fs::read_to_string(launch._extension.as_ref().unwrap().path()).unwrap();
+                    std::fs::read_to_string(launch._session_file.as_ref().unwrap().path()).unwrap();
                 let provider = script
                     .lines()
                     .find(|line| line.contains("registerProvider('wmlm'"))

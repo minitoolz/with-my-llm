@@ -41,9 +41,10 @@ impl AccessSession {
         let Some(config) = self.config.clone() else {
             return Ok(());
         };
+        let reconnect = !self.backend_url.is_empty();
         self.backend_url = backend_url.to_owned();
         self.process = Some(
-            shell(&config.command, self.output_to_stderr)
+            shell(&config.command, self.output_to_stderr, reconnect)
                 .spawn()
                 .context("starting backend access command")?,
         );
@@ -99,28 +100,33 @@ impl AccessSession {
         }
     }
 
+    pub async fn wait_for_exit(&self) -> std::io::Result<()> {
+        if self.config.as_ref().is_some_and(|c| c.persistent) {
+            if let Some(group) = self.group {
+                return wait_without_reaping(group).await;
+            }
+        }
+        std::future::pending().await
+    }
+
     pub async fn supervise(&mut self, bridge: &crate::bridge::Bridge) -> std::convert::Infallible {
-        let Some(config) = self.config.clone() else {
-            return std::future::pending().await;
+        let config = match self.config.clone() {
+            Some(config) => config,
+            None => std::future::pending().await,
         };
         loop {
             if !self.recovering {
                 tokio::select! {
                     _ = async {
-                        if config.persistent {
-                            if let Some(group) = self.group {
-                                loop {
-                                    match wait_without_reaping(group).await {
-                                        Ok(()) => return,
-                                        Err(error) => {
-                                            eprintln!("wmlm: could not monitor backend access process: {error}; retrying");
-                                            tokio::time::sleep(Duration::from_secs(1)).await;
-                                        }
-                                    }
+                        loop {
+                            match self.wait_for_exit().await {
+                                Ok(()) => return,
+                                Err(error) => {
+                                    eprintln!("wmlm: could not monitor backend access process: {error}; retrying");
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
                                 }
                             }
                         }
-                        std::future::pending().await
                     } => {
                         eprintln!("wmlm: backend access process exited; restarting");
                     }
@@ -171,7 +177,7 @@ impl AccessSession {
             .and_then(|c| c.cleanup.as_deref())
             .filter(|s| !s.trim().is_empty())
         {
-            match shell(command, self.output_to_stderr).spawn() {
+            match shell(command, self.output_to_stderr, true).spawn() {
                 Ok(mut child) => {
                     let mut guard = ProcessGroupGuard(child.id().map(|id| id as i32));
                     let group = guard.0;
@@ -229,7 +235,7 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
-fn shell(script: &str, output_to_stderr: bool) -> Command {
+fn shell(script: &str, output_to_stderr: bool, detach_terminal: bool) -> Command {
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
@@ -241,7 +247,21 @@ fn shell(script: &str, output_to_stderr: bool) -> Command {
     if output_to_stderr {
         command.stdout(std::io::stderr());
     }
-    command.as_std_mut().process_group(0);
+    if detach_terminal {
+        // A reconnecting SSH client may open /dev/tty even with stdin closed.
+        // Keep recovery and cleanup out of the interactive agent's terminal session.
+        // setsid also creates the process group used by stop_process.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    } else {
+        command.as_std_mut().process_group(0);
+    }
     command
 }
 
