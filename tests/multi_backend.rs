@@ -200,7 +200,7 @@ async fn live_catalog_routes_by_qualified_id_without_request_failover() {
 #[tokio::test]
 async fn restricted_catalog_keeps_explicit_ids_and_routes_only_on_request() {
     let (state, mut cfg) = Upstream::serve("work-token", false, false).await;
-    cfg["model"] = "org/default".into();
+    cfg["model"] = "\torg/default ".into();
     cfg["access"] =
         json!({"command":"true","cleanup":"touch cleaned","health_check_interval_secs":1});
     let temp = tempfile::tempdir().unwrap();
@@ -208,7 +208,7 @@ async fn restricted_catalog_keeps_explicit_ids_and_routes_only_on_request() {
         temp.path(),
         json!({
             "backends":{"work":cfg},
-            "agents":{"claude":{"backend":"work","model":"org/shared"}},
+            "agents":{"claude":{"backend":"work","model":" org/shared\n"}},
             "model_catalog_refresh_interval_secs":1
         }),
     );

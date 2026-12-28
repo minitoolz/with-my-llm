@@ -192,7 +192,7 @@ Use `{PORT}` to choose an available local port automatically. For example, pair 
 
 Set **Random port candidates** in `wmlm cfg` to change the default range, `1024-65535`. You can enter individual ports, ranges, or a combination such as `3000, 8000-8100, 9000`. If no candidate is available, default discovery retries that backend. With `--specified-only`, the launch stops with an error. This checks ports on your machine, not on the remote server.
 
-Leave both model fields blank to select the first model advertised by your backend. OpenCode and Pi also let you choose from the discovered models during the session. For a single-backend launch, restart with-my-llm to refresh the available models.
+Leave both model fields blank to select the first model advertised by your backend. wmlm trims surrounding whitespace from model IDs and treats whitespace-only values as unset. OpenCode and Pi also let you choose from the discovered models during the session. For a single-backend launch, restart with-my-llm to refresh the available models.
 
 With `--specified-only`, discovery must succeed if no model is configured. For servers without a model-list endpoint, use `--specified-only --model MODEL`.
 

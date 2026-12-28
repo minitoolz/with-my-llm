@@ -611,7 +611,7 @@ async fn discovers_backend_models_with_auth_and_preserves_selection() {
                 get(move |headers: HeaderMap| async move {
                     captured.lock().unwrap().push((headers, Value::Null));
                     Json(json!({"object":"list","data":[
-                        {"id":"local/first","object":"model","max_model_len":8192},
+                        {"id":" \tlocal/first\n","object":"model","max_model_len":8192},
                         {"id":"local/second","object":"model"},
                         {"id":"local/first"}
                     ]}))

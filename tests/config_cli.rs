@@ -338,3 +338,26 @@ async fn restricted_catalog_uses_only_an_explicit_model_and_preserves_settings()
     }).await.unwrap();
     server.abort();
 }
+
+#[test]
+fn model_ids_are_normalized_on_import_and_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let imported = json!({"backends":{"local":{"url":"http://localhost","protocol":"responses","model":" \t\n\u{2003}"}},
+                          "agents":{"pi":{"backend":"local","model":" org/with spaces\n"}}});
+    fs::write(&path, imported.to_string()).unwrap();
+    let shown = success(&path, &["show"], None);
+    assert!(shown["backends"]["local"]["model"].is_null());
+    assert_eq!(shown["agents"]["pi"]["model"], "org/with spaces");
+    assert_eq!(saved(&path), imported);
+
+    success(
+        &path,
+        &["backend", "edit", "local", "--model", " \torg/model \n"],
+        None,
+    );
+    success(&path, &["bind", "pi", "local", "--model", "\t\n "], None);
+    let edited = saved(&path);
+    assert_eq!(edited["backends"]["local"]["model"], "org/model");
+    assert!(edited["agents"]["pi"]["model"].is_null());
+}

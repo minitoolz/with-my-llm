@@ -209,7 +209,7 @@ fn optional_input(prompt: &str, existing: Option<&str>) -> Result<Option<String>
         .with_initial_text(existing.unwrap_or(""))
         .allow_empty(true)
         .interact_text()?;
-    Ok((!value.trim().is_empty()).then(|| value.trim().to_string()))
+    Ok(crate::config::trimmed_nonempty(&value).map(str::to_owned))
 }
 
 async fn edit_backend(existing: Option<&Backend>, candidates: &str) -> Result<Backend> {
@@ -544,11 +544,7 @@ fn show(config: &Config) {
             "\n{name}: {}\n  {:?} · model: {}\n  authentication: {auth} · access: {access}",
             backend.url,
             backend.protocol,
-            backend
-                .model
-                .as_deref()
-                .filter(|m| !m.is_empty())
-                .unwrap_or("discover models")
+            backend.model.as_deref().unwrap_or("discover models")
         );
     }
     for (agent, binding) in &config.agents {
@@ -558,7 +554,6 @@ fn show(config: &Config) {
             binding
                 .model
                 .as_deref()
-                .filter(|m| !m.is_empty())
                 .unwrap_or("backend default / discovery")
         );
     }

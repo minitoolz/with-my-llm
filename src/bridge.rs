@@ -53,7 +53,10 @@ impl ModelProbe {
     }
 
     pub fn include(&mut self, model: &str) {
-        if !model.trim().is_empty() && !self.entries.iter().any(|entry| entry["id"] == model) {
+        let Some(model) = crate::config::trimmed_nonempty(model) else {
+            return;
+        };
+        if !self.entries.iter().any(|entry| entry["id"] == model) {
             self.entries.push(model_entry(model));
         }
     }
@@ -269,10 +272,12 @@ fn parse_catalog(bytes: &[u8]) -> Result<Vec<Value>> {
     for entry in entries {
         let id = entry["id"]
             .as_str()
-            .filter(|id| !id.trim().is_empty())
+            .and_then(crate::config::trimmed_nonempty)
             .context("backend model catalog contains a missing or empty model ID")?;
         if seen.insert(id.to_owned()) {
-            models.push(entry.clone());
+            let mut entry = entry.clone();
+            entry["id"] = Value::from(id);
+            models.push(entry);
         }
     }
     if models.is_empty() {
