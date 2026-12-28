@@ -112,7 +112,9 @@ The installation directory must be writable. If you installed through a package 
 
 ## Configuration
 
-Run `wmlm cfg` to edit backends, agent defaults, credentials, and web-search settings. After adding or editing a backend, you can test the connection before it is saved. The test starts any configured access command, requests the authenticated model list, displays available models, and cleans up the access session. It does not generate a completion. A failed test reports the error but still saves your settings so you can edit them later.
+Run `wmlm cfg` to edit backends, agent defaults, credentials, and web-search settings. To rename a backend, choose **Edit backend**, select it, and enter a new name. Press Enter to keep the current name. Agent bindings follow the renamed backend.
+
+When adding or editing a backend, you can test the connection before saving. The test runs any configured access and cleanup commands and requests the model list without generating a completion. If the server responds but the list is unavailable (for example, HTTP 403), enter a model ID when prompted or keep your configured model. The test cannot verify permission to use that model. You can still save settings after a failed test.
 
 ### Configure from the command line
 
@@ -168,7 +170,7 @@ The Brave key file is plain text; `-` reads stdin. One trailing line ending is r
 
 Run `wmlm opencode` or `wmlm pi` to make models from all registered backends available in one conversation. OpenCode's `/models` and Pi's `/model` show IDs such as `wmlm:home/unsloth/Qwen`. The backend name tells you where the conversation will be sent. Reopen the picker to see newly discovered models. Codex gets the list available at startup. Claude Code starts with the selected model.
 
-The launcher starts each saved access command and probes all model lists in parallel. Only models returned by a successful authenticated list request are available. To prefer a backend and model for this launch, use `wmlm opencode --backend home --model unsloth/Qwen`. Otherwise, wmlm prefers the agent binding, then the backend default and its first advertised model. When the preferred backend is unavailable, it selects an available backend in name order and prints the starting model.
+The launcher starts each saved access command and probes all model lists in parallel. When a backend responds, its configured model and any model you specify for that backend appear alongside discovered models, even if the list is empty or restricted. To prefer a backend and model for this launch, use `wmlm opencode --backend home --model unsloth/Qwen`. Otherwise, wmlm prefers the agent binding, then the backend default and its first advertised model. When the preferred backend is unavailable, it selects an available backend in name order and prints the starting model.
 
 By default, wmlm allows 10 seconds for initial discovery and starts sooner if all backends respond. If the list is still empty at 10 seconds, the first result starts the agent. An empty list at 30 seconds ends the launch with an error. After launch, healthy catalogs refresh every 10 minutes and failed connections retry in the background. A tunnel outage can interrupt the current response. The conversation stays open so you can retry after recovery or select a different model.
 
@@ -227,7 +229,7 @@ You can configure a proxy or another access utility the same way. Install and au
 
 with-my-llm automatically reconnects when a managed connection fails and keeps the coding agent running during recovery. An in-flight model request may still fail. When the agent exits, with-my-llm stops the managed connection and its child processes. Separately started tunnels must be managed yourself.
 
-For backends with an access command, with-my-llm also checks the model-list API every 30 seconds and restarts the connection if the check fails.
+For backends with an access command, with-my-llm also checks the model-list API every 30 seconds and restarts the connection if the request times out or the connection breaks. An HTTP error such as 403 keeps the tunnel open.
 
 Set **API health check interval in seconds** in `wmlm cfg`, or set `health_check_interval_secs` in the backend's `access` configuration:
 

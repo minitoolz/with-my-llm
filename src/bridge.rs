@@ -37,6 +37,32 @@ pub(crate) struct BridgeState {
     pub(crate) probe_requested: tokio::sync::Notify,
 }
 
+// Transport failures return Err. An HTTP response can still lack a usable catalog.
+#[derive(Debug)]
+pub(crate) struct ModelProbe {
+    pub entries: Vec<Value>,
+    pub warning: Option<String>,
+}
+
+impl ModelProbe {
+    pub fn ids(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    pub fn include(&mut self, model: &str) {
+        if !model.trim().is_empty() && !self.entries.iter().any(|entry| entry["id"] == model) {
+            self.entries.push(model_entry(model));
+        }
+    }
+}
+
+fn model_entry(model: &str) -> Value {
+    json!({"id":model,"object":"model","created":0,"owned_by":"wmlm"})
+}
+
 impl BridgeState {
     pub fn new(
         backend: Backend,
@@ -56,8 +82,31 @@ impl BridgeState {
                 .build()?,
         }))
     }
-    pub async fn discover(&self, timeout: Duration) -> Result<Vec<Value>> {
-        fetch_catalog(self, timeout).await
+    pub async fn discover(&self, timeout: Duration) -> Result<ModelProbe> {
+        let response = request_catalog(self, timeout).await?;
+        let parsed = if response.status().is_success() {
+            // Read failures (including a reset mid-body) are transport failures.
+            let bytes = response
+                .bytes()
+                .await
+                .map_err(|_| anyhow::anyhow!("could not read backend model response"))?;
+            parse_catalog(&bytes)
+        } else {
+            Err(anyhow::anyhow!(
+                "backend model endpoint returned HTTP {}",
+                response.status()
+            ))
+        };
+        Ok(match parsed {
+            Ok(entries) => ModelProbe {
+                entries,
+                warning: None,
+            },
+            Err(error) => ModelProbe {
+                entries: Vec::new(),
+                warning: Some(error.to_string()),
+            },
+        })
     }
 }
 
@@ -73,13 +122,12 @@ struct Api {
 }
 
 impl Bridge {
-    pub async fn health_check(&self) -> Result<()> {
+    pub async fn probe_models(&self) -> Result<ModelProbe> {
         self.single
             .as_ref()
             .context("single backend required")?
             .discover(Duration::from_secs(15))
             .await
-            .map(|_| ())
     }
 
     pub async fn model_ids(&self) -> Result<Vec<String>> {
@@ -166,11 +214,13 @@ async fn catalog(state: &BridgeState) -> Result<&Vec<Value>> {
         .catalog
         .get_or_try_init(|| async {
             if let Some(model) = &state.model {
-                return Ok(vec![
-                    json!({"id":model,"object":"model","created":0,"owned_by":"wmlm"}),
-                ]);
+                return Ok(vec![model_entry(model)]);
             }
-            fetch_catalog(state, Duration::from_secs(15)).await
+            let probe = state.discover(Duration::from_secs(15)).await?;
+            if let Some(warning) = probe.warning {
+                bail!("{warning}");
+            }
+            Ok(probe.entries)
         })
         .await
         .context(
@@ -179,7 +229,7 @@ async fn catalog(state: &BridgeState) -> Result<&Vec<Value>> {
 }
 
 // Always fetch upstream: health checks must bypass the session catalog cache.
-async fn fetch_catalog(state: &BridgeState, timeout: Duration) -> Result<Vec<Value>> {
+async fn request_catalog(state: &BridgeState, timeout: Duration) -> Result<reqwest::Response> {
     let mut url = endpoint(&state.backend.url, state.backend.protocol)?;
     let path = url.path().to_owned();
     let suffix = match state.backend.protocol {
@@ -202,16 +252,14 @@ async fn fetch_catalog(state: &BridgeState, timeout: Duration) -> Result<Vec<Val
         None => request,
     };
     // Do not include upstream response bodies or URLs, which can contain secrets.
-    let response = request
+    request
         .send()
         .await
-        .map_err(|_| anyhow::anyhow!("could not reach backend model endpoint"))?;
-    if !response.status().is_success() {
-        bail!("backend model endpoint returned HTTP {}", response.status());
-    }
-    let response: Value = response
-        .json()
-        .await
+        .map_err(|_| anyhow::anyhow!("could not reach backend model endpoint"))
+}
+
+fn parse_catalog(bytes: &[u8]) -> Result<Vec<Value>> {
+    let response: Value = serde_json::from_slice(bytes)
         .map_err(|_| anyhow::anyhow!("invalid JSON from backend model endpoint"))?;
     let entries = response["data"]
         .as_array()

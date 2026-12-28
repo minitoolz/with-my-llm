@@ -1,3 +1,4 @@
+use crate::bridge::ModelProbe;
 use crate::config::{
     config_path, Access, AgentBinding, Auth, Backend, Config, Protocol, SearchProvider,
 };
@@ -40,31 +41,24 @@ pub async fn run(alternate_path: Option<&std::path::Path>) -> Result<()> {
             .interact_opt()?;
         let mut updated = config.clone();
         match choice {
-            Some(0) => {
-                let name = Input::<String>::with_theme(&theme)
-                    .with_prompt("Backend name")
-                    .validate_with(|v: &String| -> std::result::Result<(), &str> {
-                        if v.trim().is_empty() {
-                            Err("Enter a backend name")
-                        } else if config.backends.contains_key(v.trim()) {
-                            Err("That backend already exists")
-                        } else {
-                            Ok(())
-                        }
-                    })
-                    .interact_text()?;
-                updated.backends.insert(
-                    name.trim().to_string(),
-                    edit_backend(None, &config.random_port_candidates).await?,
-                );
-            }
-            Some(1) => {
-                let Some(name) = select_backend(&config)? else {
-                    continue;
+            Some(0) | Some(1) => {
+                let current = if choice == Some(1) {
+                    let Some(name) = select_backend(&config)? else {
+                        continue;
+                    };
+                    Some(name)
+                } else {
+                    None
                 };
-                let backend =
-                    edit_backend(config.backends.get(&name), &config.random_port_candidates)
-                        .await?;
+                let name = backend_name(&config, current.as_deref())?;
+                let existing = current.as_ref().and_then(|old| config.backends.get(old));
+                let backend = edit_backend(existing, &config.random_port_candidates).await?;
+                if let Some(old) = current.filter(|old| *old != name) {
+                    updated.backends.remove(&old);
+                    for binding in updated.agents.values_mut().filter(|b| b.backend == old) {
+                        binding.backend.clone_from(&name);
+                    }
+                }
                 updated.backends.insert(name, backend);
             }
             Some(2) => {
@@ -172,6 +166,27 @@ pub async fn run(alternate_path: Option<&std::path::Path>) -> Result<()> {
             Err(error) => eprintln!("Changes were not saved: {error:#}"),
         }
     }
+}
+
+fn backend_name(config: &Config, current: Option<&str>) -> Result<String> {
+    let theme = ColorfulTheme::default();
+    let mut input = Input::<String>::with_theme(&theme).with_prompt("Backend name");
+    if let Some(name) = current {
+        input = input.default(name.to_owned());
+    }
+    let name = input
+        .validate_with(|value: &String| {
+            let name = value.trim();
+            if name.is_empty() {
+                Err("Enter a backend name")
+            } else if Some(name) != current && config.backends.contains_key(name) {
+                Err("That backend already exists")
+            } else {
+                Ok(())
+            }
+        })
+        .interact_text()?;
+    Ok(name.trim().to_owned())
 }
 
 fn select_backend(config: &Config) -> Result<Option<String>> {
@@ -309,7 +324,7 @@ async fn edit_backend(existing: Option<&Backend>, candidates: &str) -> Result<Ba
             })
         }
     };
-    let backend = Backend {
+    let mut backend = Backend {
         url,
         protocol,
         model,
@@ -323,7 +338,22 @@ async fn edit_backend(existing: Option<&Backend>, candidates: &str) -> Result<Ba
     {
         println!("Testing connection and model discovery...");
         match test_connection(&backend, candidates).await {
-            Ok(models) => {
+            Ok(ModelProbe {
+                warning: Some(warning),
+                ..
+            }) => {
+                println!("Backend reachable. Model discovery failed: {warning}");
+                if backend.model.is_none() {
+                    backend.model = optional_input("Model ID (empty: save without a model)", None)?;
+                }
+                if let Some(model) = &backend.model {
+                    println!("Using configured model {model:?}. Inference is unverified.");
+                } else {
+                    println!("Set a model ID to use this backend while discovery is unavailable.");
+                }
+            }
+            Ok(probe) => {
+                let models = probe.ids();
                 println!("Connection successful. Available models:");
                 for model in &models {
                     println!("  {model}");
@@ -606,9 +636,9 @@ mod tests {
                 .to_string();
             let result = test_connection(&backend, &occupied).await;
             if status.is_success() {
-                assert_eq!(result.unwrap(), ["remote/model"]);
+                assert_eq!(result.unwrap().ids(), ["remote/model"]);
             } else {
-                assert!(format!("{:#}", result.unwrap_err()).contains("401"));
+                assert!(result.unwrap().warning.unwrap().contains("401"));
             }
             assert!(
                 called.load(Ordering::SeqCst),
