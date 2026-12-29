@@ -31,6 +31,7 @@ checks are:
 ```sh
 sh -n install-wmlm.sh
 python3 scripts/test_installer.py
+python3 scripts/test_check_release.py
 cargo fmt --all -- --check
 cargo test --locked
 cargo build --locked
