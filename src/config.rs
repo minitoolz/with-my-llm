@@ -128,12 +128,27 @@ impl SearchProvider {
     }
 }
 
+pub fn trimmed_nonempty(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+pub fn normalize_model_id(value: String) -> Option<String> {
+    trimmed_nonempty(&value).map(str::to_owned)
+}
+
+fn deserialize_model_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.and_then(normalize_model_id))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backend {
     pub url: String,
     pub protocol: Protocol,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_model_id")]
     pub model: Option<String>,
     #[serde(default)]
     pub auth: Option<Auth>,
@@ -209,7 +224,7 @@ fn default_timeout() -> u64 {
 #[serde(deny_unknown_fields)]
 pub struct AgentBinding {
     pub backend: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_model_id")]
     pub model: Option<String>,
 }
 

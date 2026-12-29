@@ -83,8 +83,9 @@ Test and choose a model
   explicit model skips discovery in single-backend mode.
   wmlm opencode --backend NAME --model MODEL
   wmlm pi
-  By default, wmlm starts registered access commands in parallel and requires
-  authenticated model discovery even with --model. The bridge exposes IDs
+  By default, wmlm starts registered access commands in parallel. When a backend
+  responds without a usable list, specify a model for that backend. A configured
+  ID does not guarantee inference access. The bridge exposes IDs
   like wmlm:home/org/model. A fallback is selected only at startup.
   wmlm cfg model-probing --soft-timeout-secs 10 --hard-timeout-secs 30 --refresh-interval-secs 600
 

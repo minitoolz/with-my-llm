@@ -110,6 +110,7 @@ struct Probe {
     backend: Backend,
     state: Arc<BridgeState>,
     updates: watch::Sender<Snapshot>,
+    manual_models: Vec<String>,
     refresh: Duration,
     timeout: Duration,
 }
@@ -126,10 +127,30 @@ impl Probe {
             .map(Duration::from_secs);
         let polling = async {
             let mut next_refresh = Instant::now();
+            let mut last_warning = None;
             loop {
-                let entries = self.state.discover(self.timeout).await?;
-                // A successful health check leaves the catalog on its configured refresh cadence.
-                if Instant::now() >= next_refresh {
+                let mut probe = self.state.discover(self.timeout).await?;
+                for model in &self.manual_models {
+                    probe.include(model);
+                }
+                if probe.warning != last_warning {
+                    if let Some(reason) = &probe.warning {
+                        let hint = if probe.entries.is_empty() {
+                            "Set a model ID with --backend NAME --model MODEL or in wmlm cfg."
+                        } else {
+                            "Using configured models. Inference is unverified."
+                        };
+                        eprintln!("wmlm: backend {:?}: {reason}. {hint}", self.name);
+                    }
+                    last_warning = probe.warning;
+                    next_refresh = Instant::now();
+                }
+                let entries = probe.entries;
+                if entries.is_empty() {
+                    // The API responded. Retry discovery without cycling a working tunnel.
+                    self.withdraw();
+                    next_refresh = Instant::now() + Duration::from_secs(2);
+                } else if Instant::now() >= next_refresh {
                     next_refresh = Instant::now() + self.refresh;
                     let mut restored = false;
                     self.updates.send_if_modified(|s| {
@@ -169,6 +190,13 @@ impl Probe {
         }
     }
 
+    fn withdraw(&self) -> bool {
+        self.updates.send_if_modified(|s| {
+            let first = s.attempted.insert(self.name.clone());
+            s.listings.remove(&self.name).is_some() || first
+        })
+    }
+
     async fn run(self, mut stop: watch::Receiver<bool>) {
         let mut access = AccessSession::new(self.backend.access.clone()).with_output_to_stderr();
         loop {
@@ -176,11 +204,7 @@ impl Probe {
                 result = self.monitor(&mut access) => result,
                 _ = stop.changed() => break,
             };
-            let changed = self.updates.send_if_modified(|s| {
-                let first = s.attempted.insert(self.name.clone());
-                s.listings.remove(&self.name).is_some() || first
-            });
-            if changed {
+            if self.withdraw() {
                 if let Err(error) = result {
                     eprintln!("wmlm: backend {:?}: {error:#}; retrying", self.name);
                 }
@@ -225,7 +249,40 @@ pub async fn launch(cli: &crate::Cli, config: Config, agent: &str, args: &[Strin
     let start = Instant::now();
     let soft = start + Duration::from_secs(config.model_probe_soft_timeout_secs.into());
     let hard = start + Duration::from_secs(config.model_probe_hard_timeout_secs.into());
+    let binding = config.agents.get(agent);
+    let target = cli
+        .backend
+        .as_deref()
+        .or_else(|| binding.map(|b| b.backend.as_str()));
+    let requested = cli
+        .model
+        .as_deref()
+        .or_else(|| {
+            binding
+                .filter(|b| Some(b.backend.as_str()) == target)
+                .and_then(|b| b.model.as_deref())
+        })
+        .or_else(|| {
+            target
+                .and_then(|n| config.backends.get(n))?
+                .model
+                .as_deref()
+        });
     for (name, backend) in &config.backends {
+        // Never attach an unscoped model preference to unrelated backends.
+        let manual_models = [
+            backend.model.as_ref(),
+            binding
+                .filter(|b| b.backend == *name)
+                .and_then(|b| b.model.as_ref()),
+            cli.model.as_ref().filter(|_| {
+                target == Some(name.as_str()) || (target.is_none() && config.backends.len() == 1)
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
         let target = backend.clone();
         let name = name.clone();
         let search = config.web_search.clone();
@@ -244,6 +301,7 @@ pub async fn launch(cli: &crate::Cli, config: Config, agent: &str, args: &[Strin
                             backend,
                             state,
                             updates,
+                            manual_models,
                             refresh,
                             timeout,
                         }
@@ -300,25 +358,6 @@ pub async fn launch(cli: &crate::Cli, config: Config, agent: &str, args: &[Strin
                 ids.push(id.to_owned());
             }
         }
-        let binding = config.agents.get(agent);
-        let target = cli
-            .backend
-            .as_deref()
-            .or_else(|| binding.map(|b| b.backend.as_str()));
-        let requested = cli
-            .model
-            .as_deref()
-            .or_else(|| {
-                binding
-                    .filter(|b| Some(b.backend.as_str()) == target)
-                    .and_then(|b| b.model.as_deref())
-            })
-            .or_else(|| {
-                target
-                    .and_then(|n| config.backends.get(n))?
-                    .model
-                    .as_deref()
-            });
         if target.is_some_and(|n| !selected.starts_with(&prefix(n)))
             || requested.is_some_and(|m| selected.split_once('/').map(|(_, id)| id) != Some(m))
         {

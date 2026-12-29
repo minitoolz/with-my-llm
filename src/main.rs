@@ -128,7 +128,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(cli: Cli) -> Result<u8> {
+async fn run(mut cli: Cli) -> Result<u8> {
     match cli.command {
         Some(ManagementCommand::Agents) => {
             println!("wmlm {}\n", env!("CARGO_PKG_VERSION"));
@@ -145,6 +145,7 @@ async fn run(cli: Cli) -> Result<u8> {
         }
         None => (),
     }
+    cli.model = cli.model.and_then(config::normalize_model_id);
     let agent = cli
         .agent
         .clone()
@@ -201,7 +202,6 @@ async fn run(cli: Cli) -> Result<u8> {
                 .and_then(|b| b.model.as_deref())
         })
         .or(backend.model.as_deref())
-        .filter(|m| !m.is_empty())
         .map(str::to_owned);
     if cli.show_arguments {
         let added = agents::automatic_arguments(

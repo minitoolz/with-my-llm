@@ -198,9 +198,62 @@ async fn live_catalog_routes_by_qualified_id_without_request_failover() {
 }
 
 #[tokio::test]
+async fn restricted_catalog_keeps_explicit_ids_and_routes_only_on_request() {
+    let (state, mut cfg) = Upstream::serve("work-token", false, false).await;
+    cfg["model"] = "\torg/default ".into();
+    cfg["access"] =
+        json!({"command":"true","cleanup":"touch cleaned","health_check_interval_secs":1});
+    let temp = tempfile::tempdir().unwrap();
+    let mut child = launch(
+        temp.path(),
+        json!({
+            "backends":{"work":cfg},
+            "agents":{"claude":{"backend":"work","model":" org/shared\n"}},
+            "model_catalog_refresh_interval_secs":1
+        }),
+    );
+    let session = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(session) = fs::read_to_string(temp.path().join("session")) {
+                break session;
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut lines = session.lines();
+    let url = lines.next().unwrap();
+    let token = lines.next().unwrap();
+    let selected = "wmlm:work/org/shared";
+    assert_eq!(lines.next(), Some(selected));
+    let client = reqwest::Client::new();
+    wait_for_catalog(&client, url, token, &["wmlm:work/org/default", selected]).await;
+    assert_eq!(state.calls.load(Ordering::SeqCst), 0);
+    let reply = client.post(format!("{url}/v1/messages")).bearer_auth(token)
+        .json(&json!({"model":selected,"max_tokens":32,"messages":[{"role":"user","content":"hello"}]}))
+        .send().await.unwrap();
+    assert!(reply.status().is_success());
+    assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+    state.ready.store(true, Ordering::SeqCst);
+    wait_for_catalog(&client, url, token, &[selected, "wmlm:work/org/default"]).await;
+    assert!(!temp.path().join("cleaned").exists());
+    unsafe {
+        libc::kill(child.id().unwrap() as i32, libc::SIGTERM);
+    }
+    timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(temp.path().join("cleaned").exists());
+}
+
+#[tokio::test]
 async fn hard_timeout_cleans_access_without_launching_the_agent() {
-    let (_, mut cfg) = Upstream::serve("no-model", false, false).await;
-    cfg["model"] = "configured-only".into();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // Accept TCP but never return HTTP. Explicit models require a response.
+    let mut cfg = json!({"url":format!("http://{}",listener.local_addr().unwrap()),
+                        "protocol":"chat_completions","model":"configured-only"});
     cfg["access"] = json!({"command":"exec sleep 60","persistent":true,"cleanup":"touch cleaned"});
     let temp = tempfile::tempdir().unwrap();
     let mut child = launch(

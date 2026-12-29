@@ -2,8 +2,11 @@ use crate::config::{Backend, SearchProvider};
 use anyhow::Result;
 
 // Use the same access lifecycle and authenticated discovery as an agent launch.
-// Passing no override ensures even an explicitly configured model is tested remotely.
-pub async fn test_connection(backend: &Backend, candidates: &str) -> Result<Vec<String>> {
+// Always contact the upstream catalog. This test never invokes a model.
+pub async fn test_connection(
+    backend: &Backend,
+    candidates: &str,
+) -> Result<crate::bridge::ModelProbe> {
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let backend = if backend.uses_random_port() {
@@ -20,7 +23,7 @@ pub async fn test_connection(backend: &Backend, candidates: &str) -> Result<Vec<
                 backend.clone(), None, SearchProvider::default(),
             ).await?;
             tokio::select! {
-                result = bridge.model_ids() => result,
+                result = bridge.probe_models() => result,
                 never = access.supervise(&bridge) => match never {},
             }
         } => result,

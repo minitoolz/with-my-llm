@@ -305,3 +305,59 @@ fn probe_settings_validate_as_one_change_and_preserve_omitted_fields() {
     );
     assert_eq!(saved(&path), before);
 }
+
+#[tokio::test]
+async fn restricted_catalog_uses_only_an_explicit_model_and_preserves_settings() {
+    use axum::{http::StatusCode, routing::get, Router};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/v1/models",
+            get(|| async { (StatusCode::FORBIDDEN, "secret response") }),
+        );
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::task::spawn_blocking(move || {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for model in [None, Some("org/manual")] {
+            let cfg = json!({"backends":{"restricted":{"url":url, "protocol":"chat_completions","model":model}}}).to_string();
+            fs::write(&path,&cfg).unwrap();
+            let output = invoke(&path,&["backend","test","restricted"], None);
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains("403") && !stderr.contains("secret response"), "{stderr}");
+            assert_eq!(fs::read_to_string(&path).unwrap(),cfg);
+            assert_eq!(output.status.success(), model.is_some());
+            if let Some(id) = model {
+                assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(),json!({"backend":"restricted","models":[id]}));
+            } else {
+                assert!(stderr.contains("--model MODEL"));
+            }
+        }
+    }).await.unwrap();
+    server.abort();
+}
+
+#[test]
+fn model_ids_are_normalized_on_import_and_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let imported = json!({"backends":{"local":{"url":"http://localhost","protocol":"responses","model":" \t\n\u{2003}"}},
+                          "agents":{"pi":{"backend":"local","model":" org/with spaces\n"}}});
+    fs::write(&path, imported.to_string()).unwrap();
+    let shown = success(&path, &["show"], None);
+    assert!(shown["backends"]["local"]["model"].is_null());
+    assert_eq!(shown["agents"]["pi"]["model"], "org/with spaces");
+    assert_eq!(saved(&path), imported);
+
+    success(
+        &path,
+        &["backend", "edit", "local", "--model", " \torg/model \n"],
+        None,
+    );
+    success(&path, &["bind", "pi", "local", "--model", "\t\n "], None);
+    let edited = saved(&path);
+    assert_eq!(edited["backends"]["local"]["model"], "org/model");
+    assert!(edited["agents"]["pi"]["model"].is_null());
+}
