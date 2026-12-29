@@ -48,20 +48,28 @@ preserve unrelated user changes and never commit them as part of your task.
 - For an explicitly requested urgent production fix, branch `fix/<description>`
   from `origin/main` and target `main`. If `dev` exists, follow up with a PR that
   brings the fix from `main` into `dev`.
-- Keep the PR branch up to date with its target. Prefer merging the target into
-  a published/shared task branch rather than rewriting published history. For
-  a promotion PR, bring any missing `main` changes into `dev` through a separate
-  PR first. Never resolve divergence with a force-push to a permanent branch.
-- Required checks must pass on the current PR revision, and the branch must be
-  up to date before merging. The current required GitHub Actions check names
-  are listed below; verify them against `.github/workflows/ci.yml` and current
-  repository rules when those change:
+- A promotion merge adds a commit to `main` that `dev` normally lacks. Do not
+  merge `main` back into `dev` or open a sync PR just to clear a behind count,
+  before or after a release. Continue development from `origin/dev`.
+- For promotions, check the proposed merge against the tested `dev` tree as
+  described in [Publishing releases](docs/releasing.md). If the merge conflicts
+  or introduces production changes missing from `dev`, reconcile those changes
+  through a focused PR to `dev` and retest. For task PRs, resolve conflicts with
+  the target by merging it into the task branch without rewriting shared history.
+- Verify required checks on the current PR revision. Both rulesets allow a
+  clean merge without updating the head to the latest base. Check live rules
+  if they change. The four required checks for **both** targets are
 
   ```text
   Check (ubuntu-24.04)
   Check (macos-15)
   Check (macos-15-intel)
   Rust 1.86 compatibility
+  ```
+
+  PRs targeting **main** also require
+
+  ```text
   Build x86_64-unknown-linux-musl
   Build aarch64-unknown-linux-musl
   Build x86_64-apple-darwin

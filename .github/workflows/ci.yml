@@ -27,22 +27,15 @@ jobs:
         os: [ubuntu-24.04, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Validate release tag
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          python3 - <<'PYTHON'
-          import os, re, tomllib
-          with open("Cargo.toml", "rb") as manifest:
-              version = tomllib.load(manifest)["package"]["version"]
-          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Only stable releases are supported"
-          assert os.environ["RELEASE_TAG"] == f"v{version}", "Tag must match Cargo.toml version"
-          PYTHON
+        run: python3 scripts/check_release.py "$RELEASE_TAG"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -59,7 +52,7 @@ jobs:
     name: Rust 1.86 compatibility
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.86.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
@@ -83,7 +76,7 @@ jobs:
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build Linux static binary
         if: runner.os == 'Linux'
         uses: houseabsolute/actions-rust-cross@v1
@@ -133,7 +126,7 @@ jobs:
           digest = hashlib.sha256(archive.read_bytes()).hexdigest()
           Path(f"{archive}.sha256").write_text(f"{digest}  {archive.name}\n")
           PYTHON
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wmlm-${{ matrix.target }}
           path: |
@@ -152,8 +145,8 @@ jobs:
       group: release-${{ github.ref }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: wmlm-*
           path: dist
