@@ -135,10 +135,10 @@ impl AccessSession {
                             std::future::pending::<()>().await;
                         }
                         tokio::time::sleep(Duration::from_secs(config.health_check_interval_secs)).await;
-                        bridge.health_check().await
+                        bridge.probe_models().await
                     } => {
                         match result {
-                            Ok(()) => continue,
+                            Ok(_) => continue,
                             Err(error) => eprintln!("wmlm: backend health check failed: {error}; restarting access"),
                         }
                     }

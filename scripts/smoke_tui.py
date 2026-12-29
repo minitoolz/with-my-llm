@@ -96,6 +96,25 @@ def main():
             expect("Model override")
             send()
             expect("Saved to")
+            # A rename updates the binding. Enter on the next edit keeps the name.
+            for previous, replacement in [("smoke", b"renamed"), ("renamed", b"")]:
+                expect("Add backend")
+                send(b"\x1b[B\r")
+                expect("Backend")
+                send()
+                expect("Backend name")
+                expect(previous)
+                send(replacement + b"\r")
+                for prompt in ("Backend base URL", "Backend API protocol", "Default model",
+                               "Keep existing authentication credentials?", "Backend access"):
+                    expect(prompt)
+                    send()
+                expect("Do you want to test the connection?")
+                send(b"n")
+                expect("Saved to")
+                saved = json.loads(config.read_text())
+                assert list(saved["backends"]) == ["renamed"]
+                assert saved["agents"]["pi"]["backend"] == "renamed"
             expect("Add backend")
             send(b"\x1b[B" * 4 + b"\r")
             expect("Web search provider")
@@ -142,15 +161,15 @@ def main():
             assert data["model_probe_hard_timeout_secs"] == 9
             assert data["model_catalog_refresh_interval_secs"] == 120
             assert data["random_port_candidates"] == "8000 - 8100,9000"
-            assert data["agents"]["pi"]["backend"] == "smoke"
-            assert data["backends"]["smoke"]["model"] is None
-            assert data["backends"]["smoke"]["url"] == "http://127.0.0.1:{PoRt}/v1"
-            assert data["backends"]["smoke"]["auth"]["token"] == "secret-key"
+            assert data["agents"]["pi"]["backend"] == "renamed"
+            assert data["backends"]["renamed"]["model"] is None
+            assert data["backends"]["renamed"]["url"] == "http://127.0.0.1:{PoRt}/v1"
+            assert data["backends"]["renamed"]["auth"]["token"] == "secret-key"
             assert data["web_search"]["api_key"] == "brave-secret"
             assert config.stat().st_mode & 0o777 == 0o600
             assert config.parent.stat().st_mode & 0o777 == 0o700
             print("PASS TUI: random port candidates, add backend, masked API keys, backspace, keep existing key, "
-                  "blank model, bind Pi, save 0600 credentials, exit")
+                  "blank model, bind Pi, rename backend, save 0600 credentials, exit")
         finally:
             if child.poll() is None:
                 child.kill()

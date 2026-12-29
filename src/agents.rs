@@ -165,7 +165,7 @@ pub fn prepare_with_arguments(
     protocol(agent)?;
     let base = base_url.trim_end_matches('/');
     let api = format!("{base}/v1");
-    let model = model.filter(|m| !m.trim().is_empty());
+    let model = model.and_then(crate::config::trimmed_nonempty);
     let model_ids: Vec<&str> = if let Some(model) = model {
         vec![model]
     } else {

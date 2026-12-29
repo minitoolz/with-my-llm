@@ -624,6 +624,38 @@ fn interactive_agent_can_read_foreground_terminal() {
     );
 }
 
+#[test]
+fn specified_only_normalizes_each_model_before_applying_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    for (requested, bound, default, expected) in [
+        (" cli/id\t", "bound", "default", "cli/id"),
+        (" \t\n", " bound/id ", "default", "bound/id"),
+        ("", "\u{3000}", " default/id ", "default/id"),
+        (" \t", "", "\n \t", "<discovered-model>"),
+    ] {
+        let settings = json!({"backends":{"test":{"url":"http://localhost","protocol":"responses","model":default}},
+            "agents":{"codex":{"backend":"test","model":bound}}});
+        fs::write(&path, settings.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_wmlm"))
+            .arg("--config")
+            .arg(&path)
+            .args(["codex", "--specified-only", "--model", requested, "--arg"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let args: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            args.windows(2).any(|pair| pair == ["--model", expected]),
+            "{args:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn all_agents_launch_with_discovered_default_model() {
     use axum::{routing::get, Json, Router};

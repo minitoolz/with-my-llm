@@ -205,7 +205,7 @@ async fn unused_session_does_not_execute_cleanup() {
 
 #[tokio::test]
 async fn failed_health_check_cleans_up_before_restarting_both_command_lifecycles() {
-    use axum::{http::HeaderMap, routing::get, Json, Router};
+    use axum::{http::HeaderMap, routing::get, Router};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -225,10 +225,15 @@ async fn failed_health_check_cleans_up_before_restarting_both_command_lifecycles
                         async move {
                             assert_eq!(headers["authorization"], "Bearer health-secret");
                             if observed.fetch_add(1, Ordering::SeqCst) == 0 {
-                                // A TCP connection and HTTP 200 alone are not healthy.
-                                Json(serde_json::json!({"error":"unavailable"}))
+                                // Drop the response body to simulate a transport failure.
+                                let broken = futures_util::stream::once(async {
+                                    Err::<bytes::Bytes, _>(std::io::Error::from(
+                                        std::io::ErrorKind::ConnectionReset,
+                                    ))
+                                });
+                                axum::body::Body::from_stream(broken)
                             } else {
-                                Json(serde_json::json!({"data":[{"id":"ready"}]}))
+                                axum::body::Body::from("invalid JSON")
                             }
                         }
                     }),

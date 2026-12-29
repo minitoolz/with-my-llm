@@ -175,7 +175,7 @@ impl BackendOptions {
             };
         }
         if let Some(model) = self.model {
-            backend.model = nonempty(model);
+            backend.model = config::normalize_model_id(model);
         }
         if self.clear_model {
             backend.model = None;
@@ -304,14 +304,21 @@ pub async fn run(options: Options, alternate_path: Option<&std::path::Path>) -> 
                     .backends
                     .get(&name)
                     .with_context(|| format!("Backend {name:?} does not exist"))?;
-                let models = crate::connection_test::test_connection(
+                let mut probe = crate::connection_test::test_connection(
                     backend,
                     &config.random_port_candidates,
                 )
                 .await?;
+                if let Some(warning) = &probe.warning {
+                    let Some(model) = backend.model.as_deref() else {
+                        bail!("backend reachable, but {warning}. Set a model ID with `wmlm cfg backend edit {name:?} --model MODEL`");
+                    };
+                    eprintln!("wmlm: {warning}. Using configured model {model:?}. Inference is unverified.");
+                    probe.include(model);
+                }
                 println!(
                     "{}",
-                    serde_json::to_string(&json!({"backend": name, "models": models}))?
+                    serde_json::to_string(&json!({"backend": name, "models": probe.ids()}))?
                 );
                 return Ok(());
             }
@@ -325,7 +332,7 @@ pub async fn run(options: Options, alternate_path: Option<&std::path::Path>) -> 
                 agent,
                 AgentBinding {
                     backend,
-                    model: model.and_then(nonempty),
+                    model: model.and_then(config::normalize_model_id),
                 },
             );
         }
