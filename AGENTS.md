@@ -13,6 +13,15 @@ exceptions only under their documented conditions; do not invent additional
 exceptions or bypass repository protections. Keep the policy there rather than
 duplicating it in this file.
 
+## Release requests
+
+Follow [Publishing releases](docs/releasing.md) and the branching policy above.
+When the user authorizes an end-to-end release, carry that authorization through
+PR creation, CI, permitted merges, tag push, and verification. Report the PRs,
+tag commit, workflow result, and release URL. Respect narrower requests such as
+a version bump or PR only. If a step is blocked, preserve existing progress and
+identify the exact missing permission, check, or conflict.
+
 ## CI checks before committing
 
 Before creating a commit, read `.github/workflows/ci.yml` and run the CI checks
